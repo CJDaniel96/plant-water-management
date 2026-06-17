@@ -1,0 +1,112 @@
+"""Pipeline orchestration — wires the modules together for one sensor stream.
+
+``run_pipeline`` is the seam the CLI's ``run`` command and the tests both use.
+It owns the per-sample ordering, which is the important architectural decision:
+
+    1. normalize        raw → normalized_moisture
+    2. recovery         update phase + adapt wet_baseline (needs the event flag)
+    3. confidence       score the observation (needs the recovery phase)
+    4. estimate         confidence-weighted update of the moisture state
+    5. policy           estimate + confidence + environment → watering advice
+
+Each stage is a small, independently-tested module; this file only sequences
+them and assembles the :class:`ModelRecord`. Stateful components (confidence,
+recovery, estimator) are instantiated once per call, so one ``run_pipeline``
+invocation == one continuous stream.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+
+from plant_water_mgmt.confidence_model import (
+    BaselineConfidenceModel,
+    ConfidenceConfig,
+    ConfidenceModel,
+)
+from plant_water_mgmt.irrigation_policy import IrrigationPolicy, PolicyConfig
+from plant_water_mgmt.moisture_estimator import EstimatorConfig, MoistureEstimator
+from plant_water_mgmt.recovery_calibrator import RecoveryCalibrator, RecoveryConfig
+from plant_water_mgmt.schema import ModelRecord, SensorReading
+from plant_water_mgmt.sensor_normalizer import NormalizerConfig, SensorNormalizer
+
+
+@dataclass(slots=True)
+class PipelineConfig:
+    """Aggregate config; each module keeps its own nested config dataclass."""
+
+    normalizer: NormalizerConfig = field(default_factory=NormalizerConfig)
+    confidence: ConfidenceConfig = field(default_factory=ConfidenceConfig)
+    recovery: RecoveryConfig = field(default_factory=RecoveryConfig)
+    estimator: EstimatorConfig = field(default_factory=EstimatorConfig)
+    policy: PolicyConfig = field(default_factory=PolicyConfig)
+
+
+def run_pipeline(
+    readings: Iterable[SensorReading],
+    config: PipelineConfig | None = None,
+    *,
+    confidence_model: ConfidenceModel | None = None,
+) -> list[ModelRecord]:
+    """Process a stream of readings into :class:`ModelRecord`s.
+
+    ``confidence_model`` can be injected to swap in an alternative
+    implementation; by default the interpretable baseline is used.
+    """
+    cfg = config or PipelineConfig()
+
+    normalizer = SensorNormalizer(cfg.normalizer)
+    calibrator = RecoveryCalibrator(
+        cfg.recovery, initial_wet_baseline=cfg.normalizer.wet_reference
+    )
+    confidence = confidence_model or BaselineConfidenceModel(cfg.confidence)
+    estimator = MoistureEstimator(cfg.estimator)
+    policy = IrrigationPolicy(cfg.policy)
+
+    records: list[ModelRecord] = []
+    for reading in readings:
+        normalized = normalizer.normalize(reading)
+        raw_value = float(getattr(reading, cfg.normalizer.source))
+
+        recovery_state = calibrator.observe(
+            normalized=normalized,
+            raw_value=raw_value,
+            irrigation_event=reading.irrigation_event,
+        )
+        factors = confidence.score(
+            reading=reading,
+            normalized=normalized,
+            phase=recovery_state.phase,
+        )
+        confidence_score = factors.score
+        estimated = estimator.update(normalized, confidence_score)
+        advice = policy.decide(
+            estimated_moisture=estimated,
+            confidence=confidence_score,
+            reading=reading,
+        )
+
+        records.append(
+            ModelRecord(
+                timestamp=reading.timestamp,
+                soil_adc=reading.soil_adc,
+                soil_voltage=reading.soil_voltage,
+                air_temp_c=reading.air_temp_c,
+                air_rh=reading.air_rh,
+                lux=reading.lux,
+                pressure_hpa=reading.pressure_hpa,
+                irrigation_event=reading.irrigation_event,
+                water_ml=reading.water_ml,
+                normalized_moisture=normalized,
+                confidence=confidence_score,
+                estimated_moisture=estimated,
+                recovery_phase=recovery_state.phase,
+                wet_baseline=recovery_state.wet_baseline,
+                dry_baseline=cfg.normalizer.dry_reference,
+                watering_score=advice.watering_score,
+                watering_decision=advice.decision,
+            )
+        )
+
+    return records

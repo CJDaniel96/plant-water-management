@@ -1,0 +1,207 @@
+"""Core data structures shared across the pipeline.
+
+We use **stdlib dataclasses** (not pydantic) on purpose: the data model stays
+transparent and dependency-free, which matches the project's "no large
+frameworks" constraint. Validation of *external* input (CSV columns, types)
+lives in :mod:`plant_water_mgmt.data_io`, so these classes remain pure data
+carriers.
+
+Two record types matter:
+
+* :class:`SensorReading` — one raw sample exactly as the ESP32 firmware emits
+  it.
+* :class:`ModelRecord` — a fully processed timestep: the raw passthrough plus
+  every derived quantity the model produced. This is what we persist for
+  plotting and patent evidence.
+
+The ``*_COLUMNS`` tuples define the canonical CSV column order and are the
+single source of truth for serialization in :mod:`plant_water_mgmt.data_io`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from typing import Any, Mapping
+
+
+class RecoveryPhase(str, Enum):
+    """Lifecycle of the soil-moisture signal around an irrigation event.
+
+    The recovery calibrator walks a reading through these phases:
+    ``STABLE`` → (irrigation) → ``TRANSIENT`` → ``RECOVERING`` → ``SETTLED``
+    → ``STABLE``.
+    """
+
+    STABLE = "stable"          # baseline operation, no recent irrigation
+    TRANSIENT = "transient"    # immediately after irrigation; signal spiking
+    RECOVERING = "recovering"  # rising / settling toward a new wet baseline
+    SETTLED = "settled"        # recovery complete; baseline candidate confirmed
+
+
+class WateringDecision(str, Enum):
+    """Discrete action recommended by the irrigation policy."""
+
+    HOLD = "hold"          # soil is wet enough; do nothing
+    MONITOR = "monitor"    # uncertain — keep watching, do not act yet
+    IRRIGATE = "irrigate"  # soil is dry and confidence is sufficient
+
+
+def _parse_datetime(value: Any) -> datetime:
+    """Coerce a CSV cell (str / datetime / pandas Timestamp) into ``datetime``."""
+    if isinstance(value, datetime):
+        return value
+    # pandas Timestamp and numpy datetime64 both expose ``to_pydatetime``.
+    to_py = getattr(value, "to_pydatetime", None)
+    if callable(to_py):
+        return to_py()
+    return datetime.fromisoformat(str(value))
+
+
+def _parse_bool(value: Any) -> bool:
+    """Coerce a CSV cell into ``bool``, tolerating ``"True"``/``"1"``/``1.0``."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return str(value).strip().lower() in {"true", "1", "yes", "y"}
+
+
+@dataclass(slots=True)
+class SensorReading:
+    """One raw observation as delivered by the ESP32 firmware.
+
+    Units mirror the hardware:
+
+    * ``soil_adc`` — 12-bit ADC count (0..4095) from the capacitive sensor.
+    * ``soil_voltage`` — analog voltage (V) for the same sample.
+    * ``air_temp_c`` / ``air_rh`` — HTU21D temperature (°C) and humidity (%RH).
+    * ``lux`` — BH1750 illuminance.
+    * ``pressure_hpa`` — BMP180 barometric pressure (hPa).
+    * ``irrigation_event`` — ``True`` on the sample where water was applied.
+    * ``water_ml`` — volume applied on that sample (0 otherwise).
+    """
+
+    timestamp: datetime
+    soil_adc: int
+    soil_voltage: float
+    air_temp_c: float
+    air_rh: float
+    lux: float
+    pressure_hpa: float
+    irrigation_event: bool = False
+    water_ml: float = 0.0
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "SensorReading":
+        """Build a reading from a CSV row, coercing every field to its type."""
+        return cls(
+            timestamp=_parse_datetime(row["timestamp"]),
+            soil_adc=int(round(float(row["soil_adc"]))),
+            soil_voltage=float(row["soil_voltage"]),
+            air_temp_c=float(row["air_temp_c"]),
+            air_rh=float(row["air_rh"]),
+            lux=float(row["lux"]),
+            pressure_hpa=float(row["pressure_hpa"]),
+            irrigation_event=_parse_bool(row["irrigation_event"]),
+            water_ml=float(row["water_ml"]),
+        )
+
+    def to_row(self) -> dict[str, Any]:
+        """Serialize to a flat dict in :data:`RAW_COLUMNS` order for CSV output."""
+        return {
+            "timestamp": self.timestamp.isoformat(),
+            "soil_adc": self.soil_adc,
+            "soil_voltage": self.soil_voltage,
+            "air_temp_c": self.air_temp_c,
+            "air_rh": self.air_rh,
+            "lux": self.lux,
+            "pressure_hpa": self.pressure_hpa,
+            "irrigation_event": bool(self.irrigation_event),
+            "water_ml": self.water_ml,
+        }
+
+
+@dataclass(slots=True)
+class ModelRecord:
+    """A processed timestep: raw passthrough + every derived model quantity.
+
+    The derived block is what differentiates the patent method:
+
+    * ``normalized_moisture`` — raw observation mapped to [0, 1].
+    * ``confidence`` — observation trust in [0, 1] (see ``confidence_model``).
+    * ``estimated_moisture`` — confidence-weighted state estimate in [0, 1].
+    * ``recovery_phase`` — where this sample sits in the irrigation recovery.
+    * ``wet_baseline`` / ``dry_baseline`` — calibration references in raw units;
+      ``wet_baseline`` is adapted over time by the recovery calibrator.
+    * ``watering_score`` — dryness urgency in [0, 1].
+    * ``watering_decision`` — discrete recommended action.
+    """
+
+    # --- raw passthrough (mirrors SensorReading) ---
+    timestamp: datetime
+    soil_adc: int
+    soil_voltage: float
+    air_temp_c: float
+    air_rh: float
+    lux: float
+    pressure_hpa: float
+    irrigation_event: bool
+    water_ml: float
+    # --- derived ---
+    normalized_moisture: float
+    confidence: float
+    estimated_moisture: float
+    recovery_phase: RecoveryPhase
+    wet_baseline: float
+    dry_baseline: float
+    watering_score: float
+    watering_decision: WateringDecision
+
+    def to_row(self) -> dict[str, Any]:
+        """Serialize to a flat dict in :data:`MODEL_COLUMNS` order for CSV output."""
+        return {
+            "timestamp": self.timestamp.isoformat(),
+            "soil_adc": self.soil_adc,
+            "soil_voltage": self.soil_voltage,
+            "air_temp_c": self.air_temp_c,
+            "air_rh": self.air_rh,
+            "lux": self.lux,
+            "pressure_hpa": self.pressure_hpa,
+            "irrigation_event": bool(self.irrigation_event),
+            "water_ml": self.water_ml,
+            "normalized_moisture": self.normalized_moisture,
+            "confidence": self.confidence,
+            "estimated_moisture": self.estimated_moisture,
+            "recovery_phase": self.recovery_phase.value,
+            "wet_baseline": self.wet_baseline,
+            "dry_baseline": self.dry_baseline,
+            "watering_score": self.watering_score,
+            "watering_decision": self.watering_decision.value,
+        }
+
+
+# Canonical CSV column order. data_io validates against / writes in this order.
+RAW_COLUMNS: tuple[str, ...] = (
+    "timestamp",
+    "soil_adc",
+    "soil_voltage",
+    "air_temp_c",
+    "air_rh",
+    "lux",
+    "pressure_hpa",
+    "irrigation_event",
+    "water_ml",
+)
+
+MODEL_COLUMNS: tuple[str, ...] = RAW_COLUMNS + (
+    "normalized_moisture",
+    "confidence",
+    "estimated_moisture",
+    "recovery_phase",
+    "wet_baseline",
+    "dry_baseline",
+    "watering_score",
+    "watering_decision",
+)

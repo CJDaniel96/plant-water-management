@@ -1,0 +1,65 @@
+"""Map raw capacitive-sensor output to a normalized moisture value in [0, 1].
+
+v1 scope: a deliberately simple **min-max calibration** between two raw
+reference points. No temperature compensation, no per-soil models — those are
+left as TODOs.
+
+Polarity note: the DFRobot Gravity capacitive sensor reads *higher* when dry
+and *lower* when wet, so ``dry_reference > wet_reference``. The formula below
+handles that inversion naturally, and also works for a non-inverted source as
+long as the two references are set accordingly.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from plant_water_mgmt.schema import SensorReading
+
+
+@dataclass(slots=True)
+class NormalizerConfig:
+    """Calibration for :class:`SensorNormalizer`.
+
+    Defaults assume a 3.3 V system: ~3.0 V in dry air, ~1.2 V saturated.
+    """
+
+    source: str = "soil_voltage"  # which SensorReading field to read ("soil_adc" also valid)
+    dry_reference: float = 3.0    # raw value when fully dry (maps to 0.0)
+    wet_reference: float = 1.2    # raw value when saturated (maps to 1.0)
+    clamp: bool = True            # clamp result into [0, 1]
+
+
+class SensorNormalizer:
+    """Stateless min-max normalizer.
+
+    It carries no per-sample state, so a single instance can be reused across an
+    entire stream. The recovery calibrator may later hand it an updated
+    ``wet_reference`` to close the calibration loop (see TODO below).
+    """
+
+    def __init__(self, config: NormalizerConfig | None = None) -> None:
+        self.config = config or NormalizerConfig()
+
+    def normalize_value(self, raw: float) -> float:
+        """Normalize a single raw scalar (volts or ADC counts) to [0, 1]."""
+        span = self.config.dry_reference - self.config.wet_reference
+        if span == 0:
+            # Degenerate calibration; avoid divide-by-zero. Treat as fully dry.
+            return 0.0
+        moisture = (self.config.dry_reference - raw) / span
+        if self.config.clamp:
+            moisture = min(1.0, max(0.0, moisture))
+        return moisture
+
+    def normalize(self, reading: SensorReading) -> float:
+        """Normalize the configured source field of a :class:`SensorReading`."""
+        raw = getattr(reading, self.config.source)
+        return self.normalize_value(float(raw))
+
+
+# TODO(codex): replace min-max with the patent's calibration model.
+#   - temperature/humidity compensation of the raw capacitance reading,
+#   - per-soil-type transfer curves (not strictly linear),
+#   - closed-loop update: accept an adapted wet_reference from the
+#     RecoveryCalibrator so normalization tracks sensor drift over time.

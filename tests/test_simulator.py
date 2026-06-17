@@ -1,0 +1,43 @@
+"""Unit tests for the synthetic data generator."""
+
+from __future__ import annotations
+
+from plant_water_mgmt.simulator import SimulatorConfig, generate_readings
+
+
+def test_generates_requested_number_of_samples() -> None:
+    readings = generate_readings(SimulatorConfig(steps=120, seed=1, missing_rate=0.0))
+    assert len(readings) == 120
+
+
+def test_contains_exactly_one_irrigation_event() -> None:
+    readings = generate_readings(SimulatorConfig(steps=150, seed=1))
+    events = [r for r in readings if r.irrigation_event]
+    assert len(events) == 1
+    assert events[0].water_ml > 0.0
+
+
+def test_adc_values_stay_in_hardware_range() -> None:
+    readings = generate_readings(SimulatorConfig(steps=200, seed=3))
+    assert all(0 <= r.soil_adc <= 4095 for r in readings)
+
+
+def test_same_seed_is_reproducible() -> None:
+    a = generate_readings(SimulatorConfig(steps=80, seed=42))
+    b = generate_readings(SimulatorConfig(steps=80, seed=42))
+    assert [r.soil_adc for r in a] == [r.soil_adc for r in b]
+
+
+def test_different_seed_changes_output() -> None:
+    a = generate_readings(SimulatorConfig(steps=80, seed=42))
+    b = generate_readings(SimulatorConfig(steps=80, seed=7))
+    assert [r.soil_adc for r in a] != [r.soil_adc for r in b]
+
+
+def test_missing_rate_drops_samples_but_keeps_order() -> None:
+    readings = generate_readings(
+        SimulatorConfig(steps=100, seed=5, missing_rate=0.3)
+    )
+    assert len(readings) < 100
+    timestamps = [r.timestamp for r in readings]
+    assert timestamps == sorted(timestamps)
