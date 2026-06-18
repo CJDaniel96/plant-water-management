@@ -13,6 +13,17 @@ def test_irrigation_event_enters_transient() -> None:
     assert state.samples_since_event == 0
 
 
+def test_recovery_phase_follows_transient_period() -> None:
+    cal = RecoveryCalibrator(
+        RecoveryConfig(transient_samples=1, stability_samples=4),
+        initial_wet_baseline=2.0,
+    )
+    cal.observe(normalized=0.4, raw_value=2.4, irrigation_event=True)
+    state = cal.observe(normalized=0.6, raw_value=1.8, irrigation_event=False)
+    assert state.phase is RecoveryPhase.RECOVERING
+    assert state.samples_since_event == 1
+
+
 def test_plain_stream_stays_stable() -> None:
     cal = RecoveryCalibrator(initial_wet_baseline=2.0)
     for _ in range(5):
@@ -52,7 +63,7 @@ def test_full_recovery_progression_and_baseline_update() -> None:
     assert state.phase is RecoveryPhase.STABLE
 
 
-def test_recovery_times_out_into_settled() -> None:
+def test_recovery_times_out_into_degraded_without_updating_baseline() -> None:
     cal = RecoveryCalibrator(
         RecoveryConfig(transient_samples=1, recovery_window=4, stability_threshold=0.0),
         initial_wet_baseline=2.0,
@@ -64,4 +75,5 @@ def test_recovery_times_out_into_settled() -> None:
         noisy = 0.5 + (0.1 if i % 2 else -0.1)
         state = cal.observe(normalized=noisy, raw_value=1.5, irrigation_event=False)
         phases.append(state.phase)
-    assert RecoveryPhase.SETTLED in phases
+    assert RecoveryPhase.DEGRADED in phases
+    assert cal.wet_baseline == 2.0

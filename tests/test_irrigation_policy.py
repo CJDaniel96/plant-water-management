@@ -44,3 +44,42 @@ def test_environmental_demand_increases_score(make_reading) -> None:
     )
     assert harsh.watering_score > mild.watering_score
     assert 0.0 <= harsh.watering_score <= 1.0
+
+
+def test_outputs_traditional_vs_proposed_comparison(make_reading) -> None:
+    policy = IrrigationPolicy(PolicyConfig(min_confidence=0.4))
+    advice = policy.decide(
+        estimated_moisture=0.30,
+        observed_moisture=0.10,
+        confidence=0.2,
+        reading=make_reading(),
+    )
+    assert advice.traditional_decision is WateringDecision.IRRIGATE
+    assert advice.proposed_decision is WateringDecision.MONITOR
+    assert advice.decision_disagreement is True
+
+
+def test_cooldown_prevents_repeated_irrigation_decisions(make_reading) -> None:
+    policy = IrrigationPolicy(
+        PolicyConfig(
+            dry_threshold=0.35,
+            critical_threshold=0.10,
+            min_confidence=0.4,
+            irrigate_score=0.5,
+            irrigation_cooldown_samples=3,
+        )
+    )
+    first = policy.decide(
+        estimated_moisture=0.12,
+        observed_moisture=0.12,
+        confidence=0.9,
+        reading=make_reading(),
+    )
+    second = policy.decide(
+        estimated_moisture=0.12,
+        observed_moisture=0.12,
+        confidence=0.9,
+        reading=make_reading(),
+    )
+    assert first.decision is WateringDecision.IRRIGATE
+    assert second.decision is WateringDecision.MONITOR

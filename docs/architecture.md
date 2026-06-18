@@ -27,11 +27,11 @@ the validation roadmap see [`experiment_plan.md`](experiment_plan.md).
 |---|---|---|---|
 | `schema.py` | Canonical data structures + CSV column order | `SensorReading`, `ModelRecord`, `RecoveryPhase`, `WateringDecision` | no |
 | `sensor_normalizer.py` | Raw ADC/voltage → normalized moisture [0,1] (min-max) | `SensorNormalizer`, `NormalizerConfig` | no |
-| `confidence_model.py` | Observation trust score [0,1] from range / stability / recovery / environment | `BaselineConfidenceModel`, `ConfidenceFactors`, `ConfidenceConfig` | yes (history) |
-| `recovery_calibrator.py` | Post-irrigation phase machine; adapts `wet_baseline` | `RecoveryCalibrator`, `RecoveryState`, `RecoveryConfig` | yes |
+| `confidence_model.py` | Observation trust score [0,1] from range / stability / recovery / environment / missing data | `BaselineConfidenceModel`, `ConfidenceFactors`, `ConfidenceConfig` | yes (history, timestamp gap) |
+| `recovery_calibrator.py` | Post-irrigation phase machine; adapts `wet_baseline`; emits settle/degraded debug | `RecoveryCalibrator`, `RecoveryState`, `RecoveryConfig` | yes |
 | `moisture_estimator.py` | Confidence-weighted state estimate | `MoistureEstimator`, `EstimatorConfig` | yes |
-| `irrigation_policy.py` | Estimate + confidence + environment → score & decision | `IrrigationPolicy`, `IrrigationAdvice`, `PolicyConfig` | no |
-| `simulator.py` | Synthetic sensor streams (noise/drift/missing/spike) | `generate_readings`, `SimulatorConfig` | no |
+| `irrigation_policy.py` | Proposed confidence-aware decision + traditional threshold comparison | `IrrigationPolicy`, `IrrigationAdvice`, `PolicyConfig` | yes (cooldown) |
+| `simulator.py` | Synthetic sensor streams (water volume/noise/drift/missing/spike) | `generate_readings`, `SimulatorConfig` | no |
 | `data_io.py` | CSV read/write + column validation (single I/O authority) | `read_readings`, `write_readings`, `write_records`, `read_records_df` | no |
 | `plotting.py` | Three analysis/evidence figures | `plot_moisture`, `plot_confidence`, `plot_recovery`, `plot_all` | no |
 | `pipeline.py` | Orchestrates one stream through all stages | `run_pipeline`, `PipelineConfig` | — |
@@ -49,13 +49,13 @@ SensorReading
 2. recovery.observe ──────► RecoveryState (phase, wet_baseline)
      │   needs irrigation_event; its phase is an input to confidence
      ▼
-3. confidence.score ──────► confidence  (lower while TRANSIENT/RECOVERING)
+3. confidence.score ──────► confidence + decomposed factors
      │
      ▼
 4. estimator.update ──────► estimated_moisture
      │   M_t = (1 - α·c)·M_{t-1} + (α·c)·observation
      ▼
-5. policy.decide ─────────► watering_score, watering_decision
+5. policy.decide ─────────► proposed decision + traditional comparison
      │
      ▼
 ModelRecord
@@ -77,9 +77,9 @@ import each other's configs. There is no global config singleton.
 ## Statefulness
 
 `run_pipeline` instantiates the stateful components (confidence, recovery,
-estimator) **once per call**, so one invocation corresponds to one continuous
-sensor stream. To process a new stream, call `run_pipeline` again — there is no
-hidden global state to reset.
+estimator, and the policy cooldown) **once per call**, so one invocation
+corresponds to one continuous sensor stream. To process a new stream, call
+`run_pipeline` again — there is no hidden global state to reset.
 
 ## Directory layout
 

@@ -13,6 +13,7 @@ long as the two references are set accordingly.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 from plant_water_mgmt.schema import SensorReading
 
@@ -41,14 +42,17 @@ class SensorNormalizer:
     def __init__(self, config: NormalizerConfig | None = None) -> None:
         self.config = config or NormalizerConfig()
 
-    def normalize_value(self, raw: float) -> float:
-        """Normalize a single raw scalar (volts or ADC counts) to [0, 1]."""
+    def normalize_value(self, raw: float, *, clamp: bool | None = None) -> float:
+        """Normalize a raw scalar; optionally override configured clamping."""
+        if not math.isfinite(float(raw)):
+            return float("nan")
         span = self.config.dry_reference - self.config.wet_reference
         if span == 0:
             # Degenerate calibration; avoid divide-by-zero. Treat as fully dry.
             return 0.0
         moisture = (self.config.dry_reference - raw) / span
-        if self.config.clamp:
+        should_clamp = self.config.clamp if clamp is None else clamp
+        if should_clamp:
             moisture = min(1.0, max(0.0, moisture))
         return moisture
 

@@ -47,8 +47,10 @@ class SimulatorConfig:
     dry_decline_per_step: float = 0.004    # pre-irrigation drying rate
     irrigation_step: int = 80              # sample index where water is applied
     water_ml: float = 200.0
+    reference_water_ml: float = 200.0       # water volume that reaches the configured target
     rise_steps: int = 8                    # samples of rapid rise after irrigation
     post_irrigation_target: float = 0.92   # plateau the soil rises toward
+    max_moisture: float = 0.98             # cap for large water volumes
     rise_rate: float = 0.55                # exponential approach factor toward target
     fluctuation_steps: int = 20            # samples of fluctuation around the plateau
     fluctuation_amp: float = 0.02          # amplitude of that fluctuation
@@ -79,28 +81,47 @@ def _true_trajectory(cfg: SimulatorConfig) -> np.ndarray:
     fluct_end = rise_end + cfg.fluctuation_steps
 
     current = cfg.start_moisture
+    recovery_target: float | None = None
     for t in range(cfg.steps):
         if t < cfg.irrigation_step:
             current -= cfg.dry_decline_per_step                      # dry decline
         elif t <= rise_end:
-            current += (cfg.post_irrigation_target - current) * cfg.rise_rate  # rapid rise
+            if recovery_target is None:
+                recovery_target = _post_irrigation_target(current, cfg)
+            current += (recovery_target - current) * cfg.rise_rate    # rapid rise
         elif t <= fluct_end:
             # Fluctuation around the plateau (deterministic part; noise added later).
             phase = 2.0 * math.pi * (t - rise_end) / max(1, cfg.fluctuation_steps)
-            current = cfg.post_irrigation_target + cfg.fluctuation_amp * math.sin(phase)
+            target = recovery_target or cfg.post_irrigation_target
+            current = target + cfg.fluctuation_amp * math.sin(phase)
         else:
             current -= cfg.slow_decline_per_step                     # slow decline
         moisture[t] = current
 
     # Transient over-wet spike right at/after the irrigation moment.
     if cfg.transient_spike > 0:
+        spike_scale = max(0.0, cfg.water_ml) / max(cfg.reference_water_ml, 1e-9)
+        spike_scale = min(1.5, spike_scale)
         for offset in range(cfg.rise_steps + 1):
             idx = cfg.irrigation_step + offset
             if idx >= cfg.steps:
                 break
-            moisture[idx] += cfg.transient_spike * math.exp(-offset)
+            moisture[idx] += cfg.transient_spike * spike_scale * math.exp(-offset)
 
     return moisture
+
+
+def _post_irrigation_target(current: float, cfg: SimulatorConfig) -> float:
+    """Map irrigation volume to a deterministic wet target."""
+    if cfg.water_ml <= 0:
+        return current
+    response = max(0.0, cfg.water_ml) / max(cfg.reference_water_ml, 1e-9)
+    base_response = min(1.0, response)
+    target = current + (cfg.post_irrigation_target - current) * base_response
+    if response > 1.0:
+        extra_response = min(1.0, response - 1.0)
+        target += (cfg.max_moisture - target) * extra_response
+    return min(cfg.max_moisture, max(0.0, target))
 
 
 def _to_adc(voltage: float, cfg: SimulatorConfig) -> int:
@@ -179,7 +200,7 @@ def _environment(
 
 
 # TODO(codex): richer simulation for stronger experiments / patent figures.
-#   - multiple irrigation events and variable water_ml,
+#   - multiple irrigation events with independent water_ml values,
 #   - soil-type-dependent drying curves and non-linear sensor transfer,
 #   - correlated environmental weather patterns (multi-day),
 #   - labelled "ground-truth" moisture column for quantitative error metrics.

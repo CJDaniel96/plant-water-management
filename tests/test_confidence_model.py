@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 
 from plant_water_mgmt.confidence_model import BaselineConfidenceModel, ConfidenceConfig
@@ -54,3 +56,42 @@ def test_bad_environment_lowers_confidence(make_reading) -> None:
         phase=RecoveryPhase.STABLE,
     )
     assert factors.score == pytest.approx(0.5)
+
+
+def test_every_confidence_factor_is_clamped_to_unit_range(make_reading) -> None:
+    model = BaselineConfidenceModel()
+    factors = model.score(
+        reading=make_reading(air_temp_c=999.0, air_rh=-1.0, lux=-10.0),
+        normalized=1.5,
+        phase=RecoveryPhase.DEGRADED,
+    )
+    values = (
+        factors.range_factor,
+        factors.stability_factor,
+        factors.recovery_factor,
+        factors.environment_factor,
+        factors.missing_data_factor,
+        factors.score,
+    )
+    assert all(0.0 <= value <= 1.0 for value in values)
+
+
+def test_missing_observation_zeroes_missing_data_confidence(make_reading) -> None:
+    model = BaselineConfidenceModel()
+    factors = model.score(
+        reading=make_reading(soil_voltage=float("nan"), soil_adc=0),
+        normalized=float("nan"),
+        phase=RecoveryPhase.STABLE,
+    )
+    assert factors.missing_data_factor == pytest.approx(0.0)
+    assert factors.score == pytest.approx(0.0)
+
+
+def test_timestamp_gap_lowers_missing_data_confidence(make_reading) -> None:
+    cfg = ConfidenceConfig(expected_interval_s=60.0, max_interval_multiplier=1.5)
+    model = BaselineConfidenceModel(cfg)
+    first = make_reading()
+    model.score(reading=first, normalized=0.5, phase=RecoveryPhase.STABLE)
+    late = make_reading(timestamp=first.timestamp + timedelta(minutes=8))
+    factors = model.score(reading=late, normalized=0.5, phase=RecoveryPhase.STABLE)
+    assert factors.missing_data_factor < 1.0

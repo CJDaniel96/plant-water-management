@@ -30,14 +30,15 @@ class RecoveryPhase(str, Enum):
     """Lifecycle of the soil-moisture signal around an irrigation event.
 
     The recovery calibrator walks a reading through these phases:
-    ``STABLE`` → (irrigation) → ``TRANSIENT`` → ``RECOVERING`` → ``SETTLED``
-    → ``STABLE``.
+    ``STABLE`` → (irrigation) → ``TRANSIENT`` → ``RECOVERING`` → either
+    ``SETTLED`` or ``DEGRADED`` → ``STABLE``.
     """
 
     STABLE = "stable"          # baseline operation, no recent irrigation
     TRANSIENT = "transient"    # immediately after irrigation; signal spiking
     RECOVERING = "recovering"  # rising / settling toward a new wet baseline
     SETTLED = "settled"        # recovery complete; baseline candidate confirmed
+    DEGRADED = "degraded"      # recovery exceeded max duration without settling
 
 
 class WateringDecision(str, Enum):
@@ -135,8 +136,10 @@ class ModelRecord:
     * ``recovery_phase`` — where this sample sits in the irrigation recovery.
     * ``wet_baseline`` / ``dry_baseline`` — calibration references in raw units;
       ``wet_baseline`` is adapted over time by the recovery calibrator.
-    * ``watering_score`` — dryness urgency in [0, 1].
-    * ``watering_decision`` — discrete recommended action.
+    * ``confidence_*`` — decomposed confidence factors for debugging/ablation.
+    * ``recovery_*`` — settle-detection diagnostics for patent figures.
+    * ``watering_score`` / ``watering_decision`` — proposed method output.
+    * ``traditional_*`` and ``proposed_*`` — side-by-side decision comparison.
     """
 
     # --- raw passthrough (mirrors SensorReading) ---
@@ -152,12 +155,26 @@ class ModelRecord:
     # --- derived ---
     normalized_moisture: float
     confidence: float
+    confidence_range: float
+    confidence_stability: float
+    confidence_recovery: float
+    confidence_environment: float
+    confidence_missing_data: float
     estimated_moisture: float
     recovery_phase: RecoveryPhase
+    recovery_samples_since_event: int
+    recovery_stability: float
+    recovery_plateau_raw: float
+    recovery_degraded: bool
     wet_baseline: float
     dry_baseline: float
     watering_score: float
     watering_decision: WateringDecision
+    traditional_watering_score: float
+    traditional_watering_decision: WateringDecision
+    proposed_watering_score: float
+    proposed_watering_decision: WateringDecision
+    decision_disagreement: bool
 
     def to_row(self) -> dict[str, Any]:
         """Serialize to a flat dict in :data:`MODEL_COLUMNS` order for CSV output."""
@@ -173,12 +190,26 @@ class ModelRecord:
             "water_ml": self.water_ml,
             "normalized_moisture": self.normalized_moisture,
             "confidence": self.confidence,
+            "confidence_range": self.confidence_range,
+            "confidence_stability": self.confidence_stability,
+            "confidence_recovery": self.confidence_recovery,
+            "confidence_environment": self.confidence_environment,
+            "confidence_missing_data": self.confidence_missing_data,
             "estimated_moisture": self.estimated_moisture,
             "recovery_phase": self.recovery_phase.value,
+            "recovery_samples_since_event": self.recovery_samples_since_event,
+            "recovery_stability": self.recovery_stability,
+            "recovery_plateau_raw": self.recovery_plateau_raw,
+            "recovery_degraded": bool(self.recovery_degraded),
             "wet_baseline": self.wet_baseline,
             "dry_baseline": self.dry_baseline,
             "watering_score": self.watering_score,
             "watering_decision": self.watering_decision.value,
+            "traditional_watering_score": self.traditional_watering_score,
+            "traditional_watering_decision": self.traditional_watering_decision.value,
+            "proposed_watering_score": self.proposed_watering_score,
+            "proposed_watering_decision": self.proposed_watering_decision.value,
+            "decision_disagreement": bool(self.decision_disagreement),
         }
 
 
@@ -198,10 +229,24 @@ RAW_COLUMNS: tuple[str, ...] = (
 MODEL_COLUMNS: tuple[str, ...] = RAW_COLUMNS + (
     "normalized_moisture",
     "confidence",
+    "confidence_range",
+    "confidence_stability",
+    "confidence_recovery",
+    "confidence_environment",
+    "confidence_missing_data",
     "estimated_moisture",
     "recovery_phase",
+    "recovery_samples_since_event",
+    "recovery_stability",
+    "recovery_plateau_raw",
+    "recovery_degraded",
     "wet_baseline",
     "dry_baseline",
     "watering_score",
     "watering_decision",
+    "traditional_watering_score",
+    "traditional_watering_decision",
+    "proposed_watering_score",
+    "proposed_watering_decision",
+    "decision_disagreement",
 )

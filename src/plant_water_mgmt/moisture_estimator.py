@@ -16,10 +16,22 @@ TODOs (adaptive ``alpha``, drift handling) are noted at the bottom.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 
 def _clamp01(x: float) -> float:
     return min(1.0, max(0.0, x))
+
+
+def _is_finite(value: float) -> bool:
+    return math.isfinite(float(value))
+
+
+def _clip(value: float, bounds: tuple[float, float]) -> float:
+    lo, hi = bounds
+    if lo > hi:
+        lo, hi = hi, lo
+    return min(hi, max(lo, value))
 
 
 @dataclass(slots=True)
@@ -28,6 +40,9 @@ class EstimatorConfig:
 
     alpha: float = 0.5                 # max step fraction toward a fully-trusted observation
     initial_estimate: float | None = None  # if None, seed with the first observation
+    missing_initial_estimate: float = 0.5  # safe seed if the first observation is missing
+    confidence_clip: tuple[float, float] = (0.0, 1.0)
+    max_update_step: float | None = None   # optional per-sample delta limit
 
 
 class MoistureEstimator:
@@ -44,13 +59,28 @@ class MoistureEstimator:
 
     def update(self, observation: float, confidence: float) -> float:
         """Fold one observation into the estimate and return the new value."""
-        c = _clamp01(confidence)
+        if not _is_finite(observation):
+            if self._estimate is None:
+                self._estimate = _clamp01(self.config.missing_initial_estimate)
+            return self._estimate
+
+        observation = _clamp01(observation)
         if self._estimate is None:
             # First sample: adopt it directly so we start from real data.
             self._estimate = observation
             return self._estimate
-        weight = self.config.alpha * c
-        self._estimate = (1.0 - weight) * self._estimate + weight * observation
+
+        c = 0.0 if not _is_finite(confidence) else _clip(confidence, self.config.confidence_clip)
+        c = _clamp01(c)
+        alpha = _clamp01(self.config.alpha)
+        weight = alpha * c
+        candidate = (1.0 - weight) * self._estimate + weight * observation
+        if self.config.max_update_step is not None and self.config.max_update_step >= 0:
+            max_delta = self.config.max_update_step
+            delta = candidate - self._estimate
+            delta = min(max_delta, max(-max_delta, delta))
+            candidate = self._estimate + delta
+        self._estimate = _clamp01(candidate)
         return self._estimate
 
 

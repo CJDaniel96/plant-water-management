@@ -70,11 +70,11 @@ Where the real patent method replaces the baselines (full notes inline at each
 | Module | Baseline now | To implement |
 |---|---|---|
 | `sensor_normalizer.py` | linear min-max | temp/humidity compensation, per-soil transfer curve, accept adapted `wet_reference` |
-| `confidence_model.py` | product of 4 heuristic factors | learned/Bayesian weighting, time-gap penalty, sensor-fusion cross-checks, calibrated probabilities |
-| `recovery_calibrator.py` | rolling-std settle detection | curve fit / asymptote detection, drift-aware baseline, feed `wet_baseline` back into the normalizer, use `water_ml`/soil type |
-| `moisture_estimator.py` | confidence-weighted EMA | adaptive `α`, Kalman/noise model, track uncertainty |
-| `irrigation_policy.py` | rule thresholds | cost-aware optimization, forecast timing, hysteresis, recommend `water_ml` |
-| `simulator.py` | single-event scenario | multi-event, soil-type curves, weather, **ground-truth column** |
+| `confidence_model.py` | product of 5 heuristic/debug factors | learned/Bayesian weighting, sensor-fusion cross-checks, calibrated probabilities |
+| `recovery_calibrator.py` | rolling-std/slope settle detection with degraded timeout | curve fit / asymptote detection, drift-aware baseline, use `water_ml`/soil type |
+| `moisture_estimator.py` | confidence-weighted EMA with missing-data hold | adaptive `α`, Kalman/noise model, track uncertainty |
+| `irrigation_policy.py` | confidence-aware rules + threshold comparison/cooldown | cost-aware optimization, forecast timing, recommend `water_ml` |
+| `simulator.py` | single-event variable-water scenario | multi-event, soil-type curves, weather, **ground-truth column** |
 
 ## Definition of done (per change)
 

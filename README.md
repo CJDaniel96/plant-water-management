@@ -33,7 +33,7 @@ Requires Python 3.11+ and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync                 # create the venv and install deps (+ dev tools)
-uv run pytest           # run the test suite (36 tests)
+uv run pytest           # run the test suite (48 tests)
 ```
 
 Run the three-stage workflow:
@@ -57,10 +57,10 @@ uv run python -m plant_water_mgmt plot \
 
 ## What you get
 
-`outputs/model_output.csv` has the 9 raw fields plus the derived columns
-(`normalized_moisture`, `confidence`, `estimated_moisture`, `recovery_phase`,
-`wet_baseline`, `dry_baseline`, `watering_score`, `watering_decision`), and the
-`plot` step writes:
+`outputs/model_output.csv` has the 9 raw fields plus derived/debug columns:
+normalized moisture, decomposed confidence factors, confidence-weighted
+estimated moisture, recovery calibration diagnostics, and traditional-vs-
+proposed watering decision comparison. The `plot` step writes:
 
 - `moisture_raw_vs_estimated.png` — raw vs. confidence-weighted estimate
 - `confidence_over_time.png` — the confidence trace
@@ -94,11 +94,11 @@ data/  outputs/         # generated artifacts (gitignored; dirs kept)
 | Module | Responsibility |
 |---|---|
 | `sensor_normalizer` | Map raw ADC/voltage to `normalized_moisture` ∈ [0,1] via min-max calibration. |
-| `confidence_model` | Score each observation's trustworthiness from range, short-term stability, recovery phase, and environment. |
+| `confidence_model` | Score each observation's trustworthiness from range, short-term stability, recovery phase, environment, and missing-data/timestamp gaps. |
 | `recovery_calibrator` | Track the post-irrigation recovery phase; adapt `wet_baseline` once the curve settles. |
 | `moisture_estimator` | `M_t = (1 − α·c)·M_{t−1} + (α·c)·obs` — confidence-weighted state estimate. |
-| `irrigation_policy` | Turn estimate + confidence + environment into a `watering_score` and decision (rule baseline). |
-| `simulator` | Generate streams: dry decline → irrigation → rise → fluctuation → settle → slow decline, with noise/drift/missing/spike. |
+| `irrigation_policy` | Turn estimate + confidence + environment into the proposed decision and emit a traditional-threshold comparison. |
+| `simulator` | Generate streams: dry decline → irrigation → rise → fluctuation → settle → slow decline, with variable water volume, noise, drift, missing gaps, and transient overshoot. |
 | `data_io` | The single CSV authority: typed read/write and column validation. |
 | `plotting` | The three analysis/evidence figures. |
 | `pipeline` | Sequence the modules for one stream. |
@@ -117,8 +117,9 @@ Conventions and the core-algorithm hand-off map live in
 
 ## Roadmap (what's intentionally left for the patent phase)
 
-The baselines are deliberately simple. The real algorithm work — searchable via
-`grep -rn "TODO(codex)" src/` — covers: the confidence weighting model, the
-recovery curve-fit / settle detection with closed-loop recalibration, an
-adaptive/Kalman estimator, the optimization-based irrigation policy, and a
-metrics + ablation harness for the experiments.
+The baselines are deliberately simple but now expose the two patent ideas
+clearly. The remaining real algorithm work — searchable via
+`grep -rn "TODO(codex)" src/` — covers: learned/calibrated confidence weighting,
+recovery curve fitting beyond sliding-window settle detection, adaptive/Kalman
+estimation with uncertainty, optimization-based irrigation policy, and a
+metrics/ablation harness for experiments.

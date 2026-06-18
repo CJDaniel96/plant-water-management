@@ -7,7 +7,7 @@ It owns the per-sample ordering, which is the important architectural decision:
     2. recovery         update phase + adapt wet_baseline (needs the event flag)
     3. confidence       score the observation (needs the recovery phase)
     4. estimate         confidence-weighted update of the moisture state
-    5. policy           estimate + confidence + environment → watering advice
+    5. policy           estimate + confidence + environment -> watering advice
 
 Each stage is a small, independently-tested module; this file only sequences
 them and assembles the :class:`ModelRecord`. Stateful components (confidence,
@@ -66,17 +66,19 @@ def run_pipeline(
 
     records: list[ModelRecord] = []
     for reading in readings:
-        normalized = normalizer.normalize(reading)
         raw_value = float(getattr(reading, cfg.normalizer.source))
+        confidence_normalized = normalizer.normalize_value(raw_value, clamp=False)
+        normalized = normalizer.normalize_value(raw_value)
 
         recovery_state = calibrator.observe(
             normalized=normalized,
             raw_value=raw_value,
             irrigation_event=reading.irrigation_event,
         )
+        normalizer.config.wet_reference = recovery_state.wet_baseline
         factors = confidence.score(
             reading=reading,
-            normalized=normalized,
+            normalized=confidence_normalized,
             phase=recovery_state.phase,
         )
         confidence_score = factors.score
@@ -85,6 +87,7 @@ def run_pipeline(
             estimated_moisture=estimated,
             confidence=confidence_score,
             reading=reading,
+            observed_moisture=normalized,
         )
 
         records.append(
@@ -100,12 +103,26 @@ def run_pipeline(
                 water_ml=reading.water_ml,
                 normalized_moisture=normalized,
                 confidence=confidence_score,
+                confidence_range=factors.range_factor,
+                confidence_stability=factors.stability_factor,
+                confidence_recovery=factors.recovery_factor,
+                confidence_environment=factors.environment_factor,
+                confidence_missing_data=factors.missing_data_factor,
                 estimated_moisture=estimated,
                 recovery_phase=recovery_state.phase,
+                recovery_samples_since_event=recovery_state.samples_since_event,
+                recovery_stability=recovery_state.stability,
+                recovery_plateau_raw=recovery_state.plateau_raw,
+                recovery_degraded=recovery_state.degraded,
                 wet_baseline=recovery_state.wet_baseline,
                 dry_baseline=cfg.normalizer.dry_reference,
                 watering_score=advice.watering_score,
                 watering_decision=advice.decision,
+                traditional_watering_score=advice.traditional_watering_score,
+                traditional_watering_decision=advice.traditional_decision,
+                proposed_watering_score=advice.proposed_watering_score,
+                proposed_watering_decision=advice.proposed_decision,
+                decision_disagreement=advice.decision_disagreement,
             )
         )
 

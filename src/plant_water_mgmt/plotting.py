@@ -30,6 +30,7 @@ _PHASE_COLORS = {
     RecoveryPhase.TRANSIENT.value: "#fde2e1",
     RecoveryPhase.RECOVERING.value: "#fff3cd",
     RecoveryPhase.SETTLED.value: "#d8f5d8",
+    RecoveryPhase.DEGRADED.value: "#f5d0fe",
 }
 
 

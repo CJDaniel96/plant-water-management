@@ -26,6 +26,7 @@ def test_same_seed_is_reproducible() -> None:
     a = generate_readings(SimulatorConfig(steps=80, seed=42))
     b = generate_readings(SimulatorConfig(steps=80, seed=42))
     assert [r.soil_adc for r in a] == [r.soil_adc for r in b]
+    assert [r.to_row() for r in a] == [r.to_row() for r in b]
 
 
 def test_different_seed_changes_output() -> None:
@@ -41,3 +42,29 @@ def test_missing_rate_drops_samples_but_keeps_order() -> None:
     assert len(readings) < 100
     timestamps = [r.timestamp for r in readings]
     assert timestamps == sorted(timestamps)
+
+
+def test_water_volume_changes_post_irrigation_response() -> None:
+    low = generate_readings(
+        SimulatorConfig(
+            steps=100,
+            seed=11,
+            water_ml=50.0,
+            noise_std=0.0,
+            transient_spike=0.0,
+            missing_rate=0.0,
+        )
+    )
+    high = generate_readings(
+        SimulatorConfig(
+            steps=100,
+            seed=11,
+            water_ml=350.0,
+            noise_std=0.0,
+            transient_spike=0.0,
+            missing_rate=0.0,
+        )
+    )
+    low_min_voltage = min(r.soil_voltage for r in low if r.timestamp >= low[80].timestamp)
+    high_min_voltage = min(r.soil_voltage for r in high if r.timestamp >= high[80].timestamp)
+    assert high_min_voltage < low_min_voltage

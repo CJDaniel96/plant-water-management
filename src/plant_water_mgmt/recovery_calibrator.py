@@ -10,7 +10,8 @@ The state machine is intentionally simple and fully deterministic so it is easy
 to unit-test:
 
     STABLE ──irrigation──▶ TRANSIENT ──N samples──▶ RECOVERING ──stable──▶ SETTLED
-       ▲                                                                      │
+       ▲                                      │                               │
+       │                                      └──── timeout ─────▶ DEGRADED ──┘
        └──────────────────────── next plain sample ───────────────────────────┘
 
 The genuine asymptote/curve-fit detection is left as a TODO for Codex.
@@ -19,7 +20,8 @@ The genuine asymptote/curve-fit detection is left as a TODO for Codex.
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+import math
 from statistics import pstdev
 
 from plant_water_mgmt.schema import RecoveryPhase
@@ -30,8 +32,9 @@ class RecoveryConfig:
     """Tunables for :class:`RecoveryCalibrator`."""
 
     transient_samples: int = 2        # samples treated as transient spike after an event
-    recovery_window: int = 12         # give up waiting for "stable" after this many samples
+    recovery_window: int = 12         # max samples to wait for a stable plateau
     stability_threshold: float = 0.03  # normalized std below which the curve is "stable"
+    trend_threshold: float = 0.02      # normalized slope below which the curve is flat enough
     stability_samples: int = 4        # window size used to judge stability
     baseline_smoothing: float = 0.4   # EMA weight when nudging wet_baseline toward the plateau
 
@@ -43,6 +46,9 @@ class RecoveryState:
     phase: RecoveryPhase
     samples_since_event: int
     wet_baseline: float
+    stability: float
+    plateau_raw: float
+    degraded: bool
 
 
 class RecoveryCalibrator:
@@ -64,6 +70,9 @@ class RecoveryCalibrator:
         self.phase: RecoveryPhase = RecoveryPhase.STABLE
         self.samples_since_event: int = 0
         self.wet_baseline: float = float(initial_wet_baseline)
+        self._last_stability: float = 0.0
+        self._last_plateau_raw: float = float(initial_wet_baseline)
+        self._degraded: bool = False
         # Buffers fill only during RECOVERING (transient spike is excluded).
         k = self.config.stability_samples
         self._norm_buf: deque[float] = deque(maxlen=k)
@@ -80,13 +89,18 @@ class RecoveryCalibrator:
         if irrigation_event:
             self.phase = RecoveryPhase.TRANSIENT
             self.samples_since_event = 0
+            self._last_stability = 0.0
+            self._last_plateau_raw = self.wet_baseline
+            self._degraded = False
             self._norm_buf.clear()
             self._raw_buf.clear()
             return self._state()
 
-        if self.phase in (RecoveryPhase.STABLE, RecoveryPhase.SETTLED):
-            # SETTLED collapses back to STABLE on the next ordinary sample.
+        if self.phase in (RecoveryPhase.STABLE, RecoveryPhase.SETTLED, RecoveryPhase.DEGRADED):
+            # Terminal recovery states collapse back to STABLE on the next
+            # ordinary sample; their one-sample label remains visible in output.
             self.phase = RecoveryPhase.STABLE
+            self._degraded = False
             return self._state()
 
         # We are mid-recovery: TRANSIENT or RECOVERING.
@@ -103,40 +117,71 @@ class RecoveryCalibrator:
         if self._is_stable():
             self._settle()
         elif self.samples_since_event > self.config.recovery_window:
-            # Timed out waiting for a clean plateau; accept what we have.
-            self._settle()
+            # Timed out waiting for a clean plateau; do not update calibration.
+            self._mark_degraded()
         return self._state()
 
     # --- helpers ------------------------------------------------------------
 
     def _push(self, normalized: float, raw_value: float) -> None:
-        self._norm_buf.append(normalized)
-        self._raw_buf.append(raw_value)
+        if math.isfinite(float(normalized)):
+            self._norm_buf.append(normalized)
+        if math.isfinite(float(raw_value)):
+            self._raw_buf.append(raw_value)
+        self._last_stability = self._window_std()
+        self._last_plateau_raw = self._plateau_raw()
 
     def _is_stable(self) -> bool:
         if len(self._norm_buf) < self.config.stability_samples:
             return False
-        return pstdev(self._norm_buf) <= self.config.stability_threshold
+        return (
+            self._window_std() <= self.config.stability_threshold
+            and abs(self._window_slope()) <= self.config.trend_threshold
+        )
 
     def _settle(self) -> None:
         """Confirm settle and nudge ``wet_baseline`` toward the observed plateau."""
         if self._raw_buf:
-            plateau = sum(self._raw_buf) / len(self._raw_buf)
+            plateau = self._plateau_raw()
             s = self.config.baseline_smoothing
             self.wet_baseline = (1.0 - s) * self.wet_baseline + s * plateau
+            self._last_plateau_raw = plateau
+        self._degraded = False
         self.phase = RecoveryPhase.SETTLED
+
+    def _mark_degraded(self) -> None:
+        self._last_plateau_raw = self._plateau_raw()
+        self._degraded = True
+        self.phase = RecoveryPhase.DEGRADED
+
+    def _window_std(self) -> float:
+        if len(self._norm_buf) < 2:
+            return 0.0
+        return pstdev(self._norm_buf)
+
+    def _window_slope(self) -> float:
+        if len(self._norm_buf) < 2:
+            return 0.0
+        return (self._norm_buf[-1] - self._norm_buf[0]) / (len(self._norm_buf) - 1)
+
+    def _plateau_raw(self) -> float:
+        if not self._raw_buf:
+            return self.wet_baseline
+        return sum(self._raw_buf) / len(self._raw_buf)
 
     def _state(self) -> RecoveryState:
         return RecoveryState(
             phase=self.phase,
             samples_since_event=self.samples_since_event,
             wet_baseline=self.wet_baseline,
+            stability=self._last_stability,
+            plateau_raw=self._last_plateau_raw,
+            degraded=self._degraded,
         )
 
 
-# TODO(codex): replace the heuristic state machine with the patent calibration.
+# TODO(codex): replace the heuristic state machine with the full patent calibration.
 #   - fit the recovery curve (e.g. exponential approach) and detect the
 #     asymptote instead of thresholding a rolling std,
 #   - distinguish a genuine new wet baseline from sensor noise / partial wetting,
-#   - feed the adapted wet_baseline back into NormalizerConfig.wet_reference,
 #   - account for water_ml volume and soil type when judging the expected rise.

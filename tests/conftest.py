@@ -17,9 +17,13 @@ def make_reading() -> Callable[..., SensorReading]:
 
     def _make(**overrides: object) -> SensorReading:
         voltage = float(overrides.pop("soil_voltage", 2.0))  # type: ignore[arg-type]
+        if "soil_adc" in overrides:
+            soil_adc = overrides.pop("soil_adc")
+        else:
+            soil_adc = int(round(voltage / 3.3 * 4095))
         defaults: dict[str, object] = dict(
             timestamp=datetime(2026, 1, 1, 0, 0, 0),
-            soil_adc=int(round(voltage / 3.3 * 4095)),
+            soil_adc=soil_adc,
             soil_voltage=voltage,
             air_temp_c=25.0,
             air_rh=55.0,

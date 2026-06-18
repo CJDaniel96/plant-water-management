@@ -40,6 +40,7 @@ cycle, logged to CSV (firmware TODO).
 | S2 | `transient_spike` large | C1 — is the post-irrigation spike rejected? |
 | S3 | `missing_rate` > 0 | robustness to dropouts (gaps in timestamps) |
 | S4 | `drift_per_step` > 0 | C2 — does recovery calibration track the drift? |
+| S5 | low/medium/high `water_ml` | C2 — does recovery target and calibration respond to irrigation volume? |
 
 ## Metrics
 
@@ -52,6 +53,9 @@ Because the simulator knows the true moisture curve, compute against it:
 * **Baseline tracking error**: adapted `wet_baseline` vs. true wet value under
   drift (→ C2).
 * **Decision quality**: precision/recall of `IRRIGATE` vs. a labelled need.
+* **Decision comparison**: disagreement count between
+  `traditional_watering_decision` and `proposed_watering_decision`, especially
+  around transient recovery windows.
 
 > The simulator must expose a ground-truth moisture column before these metrics
 > can be computed — see the `TODO(codex)` at the bottom of `simulator.py`.
@@ -61,6 +65,12 @@ Because the simulator knows the true moisture curve, compute against it:
 Curate the strongest runs into `outputs/patent_evidence/`:
 
 * the three figures per scenario (raw-vs-estimated, confidence, recovery),
+* confidence-factor traces (`confidence_range`, `confidence_stability`,
+  `confidence_recovery`, `confidence_environment`, `confidence_missing_data`),
+* recovery debug traces (`recovery_stability`, `recovery_plateau_raw`,
+  `recovery_degraded`, `wet_baseline`),
+* a decision-comparison table using `traditional_*`, `proposed_*`, and
+  `decision_disagreement`,
 * an ablation table (weighted vs. unweighted metrics),
 * the exact config used (for reproducibility),
 * a short caption per exhibit mapping it to claim C1 or C2.
