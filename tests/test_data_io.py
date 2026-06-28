@@ -15,7 +15,7 @@ from plant_water_mgmt.data_io import (
     write_records,
 )
 from plant_water_mgmt.pipeline import run_pipeline
-from plant_water_mgmt.schema import MODEL_COLUMNS, SensorReading
+from plant_water_mgmt.schema import MISSING_ADC, MODEL_COLUMNS, SensorReading
 
 
 def _sample_readings() -> list[SensorReading]:
@@ -46,6 +46,16 @@ def test_missing_column_raises_schema_error(tmp_path) -> None:
     df.to_csv(path, index=False)
     with pytest.raises(SchemaError):
         read_readings(path)
+
+
+def test_missing_soil_adc_cell_loads_without_crashing(tmp_path) -> None:
+    path = write_readings(_sample_readings(), tmp_path / "raw.csv")
+    # Blank one soil_adc cell to mimic a partial real-world ESP32 row.
+    df = pd.read_csv(path)
+    df.loc[0, "soil_adc"] = None
+    df.to_csv(path, index=False)
+    loaded = read_readings(path)  # must not raise
+    assert loaded[0].soil_adc == MISSING_ADC
 
 
 def test_records_written_with_canonical_columns(tmp_path) -> None:

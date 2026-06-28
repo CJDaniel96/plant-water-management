@@ -18,7 +18,7 @@ invocation == one continuous stream.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from plant_water_mgmt.confidence_model import (
     BaselineConfidenceModel,
@@ -56,7 +56,10 @@ def run_pipeline(
     """
     cfg = config or PipelineConfig()
 
-    normalizer = SensorNormalizer(cfg.normalizer)
+    # Own a private copy of the normalizer config: closed-loop recalibration
+    # mutates its wet reference per sample, and that must not leak back into the
+    # caller's PipelineConfig (which would make a reused config non-reproducible).
+    normalizer = SensorNormalizer(replace(cfg.normalizer))
     calibrator = RecoveryCalibrator(
         cfg.recovery, initial_wet_baseline=cfg.normalizer.wet_reference
     )
@@ -67,6 +70,9 @@ def run_pipeline(
     records: list[ModelRecord] = []
     for reading in readings:
         raw_value = float(getattr(reading, cfg.normalizer.source))
+        # Normalize twice on purpose: the estimator wants a clamped [0, 1] value,
+        # while the confidence range-check needs the unclamped value so it can
+        # see (and distrust) out-of-range overshoot.
         confidence_normalized = normalizer.normalize_value(raw_value, clamp=False)
         normalized = normalizer.normalize_value(raw_value)
 
@@ -75,7 +81,9 @@ def run_pipeline(
             raw_value=raw_value,
             irrigation_event=reading.irrigation_event,
         )
-        normalizer.config.wet_reference = recovery_state.wet_baseline
+        # Closed-loop recalibration: feed the adapted wet baseline back into the
+        # normalizer for the next sample through its explicit API.
+        normalizer.set_wet_reference(recovery_state.wet_baseline)
         factors = confidence.score(
             reading=reading,
             normalized=confidence_normalized,

@@ -61,9 +61,22 @@ class SensorNormalizer:
         raw = getattr(reading, self.config.source)
         return self.normalize_value(float(raw))
 
+    def set_wet_reference(self, wet_reference: float) -> None:
+        """Update the wet calibration point (closed-loop recovery recalibration).
+
+        The :class:`~plant_water_mgmt.recovery_calibrator.RecoveryCalibrator`
+        adapts a wet baseline as the sensor drifts; the pipeline feeds it back
+        here through this explicit method rather than reaching into ``config``,
+        so the coupling stays visible and testable. Non-finite values are
+        ignored so a missing sample never corrupts the calibration.
+        """
+        if math.isfinite(float(wet_reference)):
+            self.config.wet_reference = float(wet_reference)
+
 
 # TODO(codex): replace min-max with the patent's calibration model.
 #   - temperature/humidity compensation of the raw capacitance reading,
 #   - per-soil-type transfer curves (not strictly linear),
-#   - closed-loop update: accept an adapted wet_reference from the
-#     RecoveryCalibrator so normalization tracks sensor drift over time.
+#   - the closed-loop hook now exists (`set_wet_reference`); make the
+#     recalibration itself smarter (also adapt the dry reference, guard against
+#     drifting on noise) instead of a plain EMA nudge from the calibrator.

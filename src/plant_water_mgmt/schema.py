@@ -20,10 +20,16 @@ single source of truth for serialization in :mod:`plant_water_mgmt.data_io`.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from typing import Any, Mapping
+
+# Sentinel stored in ``SensorReading.soil_adc`` when the ADC cell is absent in a
+# real CSV. ADC counts are 0..4095, so a negative value is unambiguously
+# "missing" and is caught downstream by the normalizer/confidence range checks.
+MISSING_ADC: int = -1
 
 
 class RecoveryPhase(str, Enum):
@@ -69,13 +75,30 @@ def _parse_bool(value: Any) -> bool:
     return str(value).strip().lower() in {"true", "1", "yes", "y"}
 
 
+def _parse_adc(value: Any) -> int:
+    """Coerce an ADC cell to ``int``; a missing/NaN cell becomes ``MISSING_ADC``.
+
+    ``soil_adc`` is the only integer field, so a blank cell in a real ESP32 CSV
+    would otherwise crash ``int(round(float("nan")))``. The float sensor fields
+    already tolerate NaN, so this keeps ingestion uniformly missing-tolerant.
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return MISSING_ADC
+    if not math.isfinite(number):
+        return MISSING_ADC
+    return int(round(number))
+
+
 @dataclass(slots=True)
 class SensorReading:
     """One raw observation as delivered by the ESP32 firmware.
 
     Units mirror the hardware:
 
-    * ``soil_adc`` — 12-bit ADC count (0..4095) from the capacitive sensor.
+    * ``soil_adc`` — 12-bit ADC count (0..4095) from the capacitive sensor, or
+      :data:`MISSING_ADC` (-1) when the cell was absent in the source CSV.
     * ``soil_voltage`` — analog voltage (V) for the same sample.
     * ``air_temp_c`` / ``air_rh`` — HTU21D temperature (°C) and humidity (%RH).
     * ``lux`` — BH1750 illuminance.
@@ -99,7 +122,7 @@ class SensorReading:
         """Build a reading from a CSV row, coercing every field to its type."""
         return cls(
             timestamp=_parse_datetime(row["timestamp"]),
-            soil_adc=int(round(float(row["soil_adc"]))),
+            soil_adc=_parse_adc(row["soil_adc"]),
             soil_voltage=float(row["soil_voltage"]),
             air_temp_c=float(row["air_temp_c"]),
             air_rh=float(row["air_rh"]),
@@ -138,7 +161,10 @@ class ModelRecord:
       ``wet_baseline`` is adapted over time by the recovery calibrator.
     * ``confidence_*`` — decomposed confidence factors for debugging/ablation.
     * ``recovery_*`` — settle-detection diagnostics for patent figures.
-    * ``watering_score`` / ``watering_decision`` — proposed method output.
+    * ``watering_score`` / ``watering_decision`` — the canonical proposed-method
+      output. These intentionally mirror ``proposed_watering_score`` /
+      ``proposed_watering_decision``; the ``proposed_*`` / ``traditional_*`` pair
+      exists so the side-by-side comparison reads explicitly in evidence tables.
     * ``traditional_*`` and ``proposed_*`` — side-by-side decision comparison.
     """
 

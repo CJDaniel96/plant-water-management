@@ -37,6 +37,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_sim.add_argument("--seed", type=int, default=None, help="RNG seed.")
     p_sim.add_argument("--missing-rate", type=float, default=None,
                        help="Probability each sample is dropped (0..1).")
+    p_sim.add_argument("--missing-value-rate", type=float, default=None,
+                       help="Probability a present row has a NaN soil reading (0..1).")
     p_sim.set_defaults(func=_cmd_simulate)
 
     # --- run ---
@@ -70,6 +72,8 @@ def _cmd_simulate(args: argparse.Namespace) -> int:
         overrides["seed"] = args.seed
     if args.missing_rate is not None:
         overrides["missing_rate"] = args.missing_rate
+    if args.missing_value_rate is not None:
+        overrides["missing_value_rate"] = args.missing_value_rate
 
     config = SimulatorConfig(**overrides)
     readings = generate_readings(config)

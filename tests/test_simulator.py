@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+
+from plant_water_mgmt.schema import MISSING_ADC
 from plant_water_mgmt.simulator import SimulatorConfig, generate_readings
 
 
@@ -42,6 +45,26 @@ def test_missing_rate_drops_samples_but_keeps_order() -> None:
     assert len(readings) < 100
     timestamps = [r.timestamp for r in readings]
     assert timestamps == sorted(timestamps)
+
+
+def test_missing_value_rate_injects_nan_soil_readings() -> None:
+    readings = generate_readings(
+        SimulatorConfig(steps=120, seed=9, missing_value_rate=0.3)
+    )
+    nan_rows = [r for r in readings if not math.isfinite(r.soil_voltage)]
+    assert nan_rows  # some present rows carry a NaN soil reading
+    assert all(r.soil_adc == MISSING_ADC for r in nan_rows)
+    # The row count is unchanged (values blanked, not dropped) ...
+    assert len(readings) == 120
+    # ... and the irrigation event row is never blanked.
+    assert all(math.isfinite(r.soil_voltage) for r in readings if r.irrigation_event)
+
+
+def test_missing_value_rate_zero_keeps_reproducibility() -> None:
+    # The NaN mask must not consume RNG state when disabled.
+    a = generate_readings(SimulatorConfig(steps=80, seed=42))
+    b = generate_readings(SimulatorConfig(steps=80, seed=42, missing_value_rate=0.0))
+    assert [r.to_row() for r in a] == [r.to_row() for r in b]
 
 
 def test_water_volume_changes_post_irrigation_response() -> None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 
 from plant_water_mgmt.data_io import read_records_df, write_records
-from plant_water_mgmt.pipeline import run_pipeline
+from plant_water_mgmt.pipeline import PipelineConfig, run_pipeline
 from plant_water_mgmt.schema import MODEL_COLUMNS, RecoveryPhase, WateringDecision
 from plant_water_mgmt.simulator import SimulatorConfig, generate_readings
 
@@ -58,6 +58,28 @@ def test_range_confidence_uses_unclamped_observation(make_reading) -> None:
     record = run_pipeline([make_reading(soil_voltage=0.8)])[0]
     assert record.normalized_moisture == 1.0
     assert record.confidence_range < 1.0
+
+
+def test_run_pipeline_does_not_mutate_shared_config(sim_readings) -> None:
+    cfg = PipelineConfig()
+    original_wet = cfg.normalizer.wet_reference
+    first = run_pipeline(sim_readings, cfg)
+    # Closed-loop recalibration must not leak into the caller's config ...
+    assert cfg.normalizer.wet_reference == original_wet
+    # ... so re-running with the same config object reproduces identical output.
+    second = run_pipeline(sim_readings, cfg)
+    assert [r.to_row() for r in first] == [r.to_row() for r in second]
+
+
+def test_pipeline_survives_simulated_missing_values() -> None:
+    readings = generate_readings(
+        SimulatorConfig(steps=120, seed=9, missing_value_rate=0.3)
+    )
+    records = run_pipeline(readings)
+    # NaN soil readings must not poison the estimate ...
+    assert all(math.isfinite(r.estimated_moisture) for r in records)
+    # ... and must be reflected as zero missing-data confidence on those samples.
+    assert any(r.confidence_missing_data == 0.0 for r in records)
 
 
 def test_transient_spike_does_not_cause_repeated_proposed_irrigation() -> None:

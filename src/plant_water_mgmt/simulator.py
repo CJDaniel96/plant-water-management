@@ -12,7 +12,10 @@ On top of the "true" curve it can layer:
 * ``transient_spike``     — a brief over-wet spike at the irrigation moment
                             (water pooling on the probe), and
 * ``missing_rate``        — randomly dropped samples (an ESP32 dropout), which
-                            appear downstream as gaps in the timestamps.
+                            appear downstream as gaps in the timestamps, and
+* ``missing_value_rate``  — present rows whose soil reading is NaN (the sensor
+                            failed but the row was still emitted), which exercise
+                            the pipeline's missing-value handling.
 
 The "true" moisture is built in normalized [0, 1] space and then mapped back to
 raw volts / ADC counts using the same dry/wet references the normalizer uses, so
@@ -28,7 +31,7 @@ from datetime import datetime, timedelta
 
 import numpy as np
 
-from plant_water_mgmt.schema import SensorReading
+from plant_water_mgmt.schema import MISSING_ADC, SensorReading
 
 _SECONDS_PER_DAY = 86_400.0
 
@@ -61,6 +64,7 @@ class SimulatorConfig:
     drift_per_step: float = 0.0      # cumulative normalized drift per step
     transient_spike: float = 0.12    # extra normalized moisture at the event, decaying
     missing_rate: float = 0.0        # probability each sample is dropped from the output
+    missing_value_rate: float = 0.0  # probability a present row has a NaN soil reading
 
     # --- raw mapping / environment ---
     dry_reference: float = 3.0       # volts at fully dry (mirror of NormalizerConfig)
@@ -142,6 +146,12 @@ def generate_readings(config: SimulatorConfig | None = None) -> list[SensorReadi
 
     span = cfg.dry_reference - cfg.wet_reference
     drop_mask = rng.random(cfg.steps) < cfg.missing_rate
+    # Draw the NaN mask only when needed so existing seeds stay byte-reproducible.
+    nan_mask = (
+        rng.random(cfg.steps) < cfg.missing_value_rate
+        if cfg.missing_value_rate > 0.0
+        else None
+    )
 
     readings: list[SensorReading] = []
     for t in range(cfg.steps):
@@ -157,6 +167,11 @@ def generate_readings(config: SimulatorConfig | None = None) -> list[SensorReadi
         timestamp = start_time + timedelta(seconds=t * cfg.sample_interval_s)
         env = _environment(t, moisture, cfg, rng)
         is_event = t == cfg.irrigation_step
+
+        if nan_mask is not None and nan_mask[t] and not is_event:
+            # Sensor read failed but the row was still emitted: NaN soil value.
+            voltage = float("nan")
+            adc = MISSING_ADC
 
         readings.append(
             SensorReading(
